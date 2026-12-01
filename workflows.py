@@ -74,7 +74,7 @@ async def _call_tool(mcp: TemporalMCPClient, tool: str, arguments: dict[str, Any
         try:
             result = await mcp.call_tool(tool, arguments)
         except Exception as exc:  # retry any MCP/Activity failure
-            last_error = f"{type(exc).__name__}: {exc}"
+            last_error = _format_error(exc)
         else:
             text = "\n".join(c.text for c in result.content if isinstance(c, TextContent))
             if not result.is_error:
@@ -118,3 +118,32 @@ class IssacRobotWorkflow:
             "start_task",
             {"prompt": ISSAC_ROBOT_PROMPT},
         )
+
+
+def _format_error(exc: BaseException) -> str:
+    """Render an exception including `ActivityError.cause`, error type, and retry state.
+
+    `mcp.call_tool` raises `ActivityError`, whose `str()` is just "Activity task failed";
+    the real reason (e.g. `MCPProtocolError`, transport error, `ApplicationError` from the
+    MCP server, `TimeoutError`, cancellation) is on `exc.cause`.
+    """
+    parts = [f"{type(exc).__name__}: {exc}"]
+    activity_type = getattr(exc, "activity_type", None)
+    if activity_type:
+        parts.append(f"activity={activity_type}")
+    retry_state = getattr(exc, "retry_state", None)
+    if retry_state is not None:
+        parts.append(f"retry_state={getattr(retry_state, 'name', retry_state)}")
+    cause = getattr(exc, "cause", None) or getattr(exc, "__cause__", None)
+    seen = 0
+    while cause is not None and seen < 8:
+        parts.append(f"caused by {type(cause).__name__}: {cause}")
+        err_type = getattr(cause, "type", None)
+        if err_type:
+            parts.append(f"error_type={err_type}")
+        non_retryable = getattr(cause, "non_retryable", None)
+        if non_retryable is not None:
+            parts.append(f"non_retryable={non_retryable}")
+        cause = getattr(cause, "cause", None) or getattr(cause, "__cause__", None)
+        seen += 1
+    return " | ".join(parts)
