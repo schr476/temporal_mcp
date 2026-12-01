@@ -167,3 +167,37 @@ def _walk_exception(exc: BaseException, parts: list[str], *, seen: int) -> None:
 
     for child in children:
         _walk_exception(child, parts, seen=seen + 1)
+
+
+@workflow.defn
+class IssacRobotListToolsWorkflow:
+    """Simplest `IssacRobot` test: MCP `tools/list` (read-only).
+
+    Calls `TemporalMCPClient("IssacRobot").list_tools()`, which schedules
+    `temporalio.mcp.IssacRobot.list-tools`. No `is_error` path and no side
+    effects; if `list_tools` can't reach `POST /mcp`, the activity fails at the
+    transport layer. Returns sorted tool names.
+
+    Retry: uses **native** `RetryPolicy(maximum_attempts=MAX_ATTEMPTS)` (1 + 5
+    retries, `retry_state=MAXIMUM_ATTEMPTS_REACHED`) rather than my `_mcp`
+    pinned `maximum_attempts=1` + `_call_tool`, since `list_tools` isn't routed
+    through `_call_tool`. (Result is `ListToolsResult`, cached per client.)
+    """
+
+    @workflow.run
+    async def run(self) -> list[str]:
+        issac_robot = TemporalMCPClient(
+            ISSAC_ROBOT,
+            activity_config={"retry_policy": RetryPolicy(maximum_attempts=MAX_ATTEMPTS)},
+        )
+        tools = await issac_robot.list_tools()
+        return sorted(tool.name for tool in tools.tools)
+
+@workflow.defn
+class IssacRobotListTasksWorkflow:
+    """Simple workflow: call `list_tasks` on the remote `IssacRobot` MCP service."""
+
+    @workflow.run
+    async def run(self) -> str:
+        issac_robot = _mcp(ISSAC_ROBOT)
+        return await _call_tool(issac_robot, "list_tasks", {})
