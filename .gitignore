@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+
+# uv
+.uv/
+
+# IDE
+.idea/
+.vscode/
+
+# Temporal dev server artifacts
+*.tmp

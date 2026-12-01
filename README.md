@@ -1,0 +1,130 @@
+# Temporal + MCP example: RobotA, Instrument1, Instrument2
+
+A minimal example built on Temporal's standalone **Model Context Protocol (MCP)** integration
+(`temporalio-mcp`, `temporalio.mcp`), following
+<https://docs.temporal.io/develop/python/integrations/mcp>.
+
+It defines **three MCP services**:
+
+| Service name | MCP server file | Tool |
+| --- | --- | --- |
+| `RobotA` | `robot_a_server.py` | `move_to(target: str) -> str` |
+| `Instrument1` | `instrument1_server.py` | `measure(sample: str) -> str` — **fails ~50% of the time** (see Fault injection) |
+| `Instrument2` | `instrument2_server.py` | `measure(sample: str) -> str` |
+
+Each server is a small [MCP Python SDK v2](https://github.com/modelcontextprotocol/python-sdk)
+`MCPServer` spoken to over **stdio**; the Temporal Worker starts each as a subprocess and
+registers it under its service name with `MCPPlugin`. Every MCP operation inside a Workflow
+becomes a Temporal Activity (`temporalio.mcp.<name>.<operation>`), so results are recorded in
+Event History, retried, and replay-safe. Keep any state needed across calls in the Workflow or
+in the MCP server's own persistent storage — a Worker restart creates a fresh MCP connection.
+
+## Workflow
+
+`workflows.py` defines `RoboticLabWorkflow`, which calls the services **in this exact order**:
+
+1. **`RobotA`** — `move_to(target="Instrument1")`
+2. **`Instrument1`** — `measure(sample=...)`
+3. **`RobotA`** — `move_to(target="Instrument2")`
+4. **`Instrument2`** — `measure(sample=...)`
+
+Workflow-side code only constructs `TemporalMCPClient("<name>")` proxies; all MCP
+clients, transports, and credentials live on the Worker. A tool result with `is_error=True`
+completes the Activity successfully, so the Workflow inspects it and raises `ApplicationError`
+(non-retryable); JSON-RPC protocol errors fail the Activity with `MCPProtocolError`.
+
+The workflow returns the text content of each call, one string per step, in call order.
+
+## Run it
+
+Python 3.11+ is required (this project pins 3.12 via `.python-version`).
+
+```bash
+# 1. Install dependencies
+uv sync
+
+# 2. Start a Temporal Development Server at localhost:7233
+temporal server start-dev        # or: npx @temporalio/cli server start-dev
+
+# 3. In one terminal, start the Worker (launches the three MCP servers as subprocesses)
+uv run run_worker.py
+
+# 4. In another terminal, start the workflow
+uv run run_workflow.py
+```
+
+Expected output of step 4 (steps appear in `RobotA, Instrument1, RobotA, Instrument2` order):
+
+```
+1. RobotA moved to Instrument1
+2. Instrument1 measured sample-001
+3. RobotA moved to Instrument2
+4. Instrument2 measured sample-001
+```
+
+## Fault injection: Instrument1 fails 50% of the time
+
+`Instrument1.measure` is randomly unreliable. On ~50% of calls (`random.random() < FAILURE_RATE`,
+`FAILURE_RATE = 0.5`, fresh roll per call) it raises `ToolError("Instrument1 simulated failure
+(50% random fault)")`. Per MCP SDK v2 semantics this returns a tool result with `is_error=True`
+(not a JSON-RPC protocol error); per temporalio-mcp, such a result **completes the Activity
+successfully and is not retried** at the Activity level. `RoboticLabWorkflow` inspects `result.is_error`, **treats it as a failure, and retries** (see
+Retries below), so the ~50% per-call fault is hidden from the caller on runs where a retry
+succeeds; Instrument1 is still randomly failing ~50% of individual `call-tool` invocations in
+Event History. A run only fails if *all* attempts for a step fail.
+
+Change `FAILURE_RATE` in `instrument1_server.py` to tune, or drop the `random` check to make
+Instrument1 reliable again.
+
+## Retries: any MCP server failure is retried at least 5 times
+
+If **any** MCP service fails — `RobotA`, `Instrument1`, or `Instrument2`, on **any** step —
+`_call_tool` in `workflows.py` retries, **at least 5 times** (`MAX_RETRIES = 5`,
+`MAX_ATTEMPTS = MAX_RETRIES + 1 = 6` total attempts per call). Retryable failure kinds:
+
+- **`is_error=True` tool results** (e.g. `Instrument1`'s 50% `ToolError`, or any server error
+  reported in-band). Per temporalio-mcp these *complete* the Activity successfully and are **not**
+  retried by Temporal's policy, so the workflow retries them explicitly. **Not** retried by
+  default otherwise; see `temporalio-mcp` docs.
+- **Raised activity/protocol failures** — `mcp.call_tool` raising `MCPProtocolError`
+  (JSON-RPC error, invalid response, invalid args) or `ActivityError` (closed connection,
+  transport exception, request timeout, internal server error, lost worker). Catching in the
+  workflow retries these too.
+
+Only after `MAX_ATTEMPTS` consecutive failures does `_call_tool` raise a **non-retryable
+`ApplicationError`** (`... failed after N attempts (M retries): <last error>`), failing the
+Workflow; nothing after the failing step runs. Retrying happens in Workflow code, which is
+**replay-safe** (`workflow.logger.warning` on each retry; results/failures are recorded in Event
+History; the randomness is server-side in the MCP tool, not in Workflow code).
+
+**No nested retry layers:** temporalio-mcp's own Activity retry is pinned to
+`activity_config={"retry_policy": RetryPolicy(maximum_attempts=1)}` per `TemporalMCPClient`, so
+retry count is controlled solely by `MAX_RETRIES`. Change `MAX_RETRIES` in `workflows.py`;
+protocol errors that are non-retryable at the Activity level (invalid request, invalid
+arguments, invalid response schema) are still *retried* here per the requirement, but can't
+succeed on retry — they'll exhaust `MAX_ATTEMPTS` and fail. There's no backoff between retries in
+this minimal example; add `await workflow.sleep(...)` or a native `RetryPolicy` backoff if needed.
+
+Open the workflow in the Web UI at <http://localhost:8233> to see the
+Open the workflow in the Web UI at <http://localhost:8233> to see the
+`temporalio.mcp.RobotA.call-tool`, `temporalio.mcp.Instrument1.call-tool`, and
+`temporalio.mcp.Instrument2.call-tool` Activities in its Event History.
+
+## Files
+
+- `robot_a_server.py`, `instrument1_server.py`, `instrument2_server.py` — the three MCP services.
+- `workflows.py` — `RoboticLabWorkflow`: `RobotA → Instrument1 → RobotA → Instrument2`.
+- `run_worker.py` — Temporal Worker + `MCPPlugin` registering `RobotA`, `Instrument1`, `Instrument2`
+  (stdio transports; `connection_idle_timeout`, `activity_config`, etc. can be configured here).
+- `run_workflow.py` — client that starts `RoboticLabWorkflow` on task queue `mcp-robotic-lab`.
+
+## Notes from the integration guide
+
+- `TemporalMCPClient` also exposes `list_tools`, `list_prompts`, `get_prompt`, `list_resources`,
+  `list_resource_templates`, and `read_resource`, each scheduled as its own Temporal Activity.
+- Default per-operation Start-To-Close Timeout is 1 minute, with a 10-second Heartbeat timeout;
+  tune per client via `activity_config`. Tools with side effects must be idempotent, since an
+  Activity can run more than once.
+- `list_tools()` is cached per Workflow-side client object (`cache_tools_list=False` to disable).
+- Servers that speak Streamable HTTP can be registered instead of stdio, e.g.
+  `"RobotA": lambda: MCPClient("http://localhost:8000/mcp")`.
