@@ -11,7 +11,7 @@ It defines **three MCP services**:
 | `RobotA` | `robot_a_server.py` | `move_to(prompt: str) -> str` — takes a natural-language `prompt`, **random 1-2 min** to execute |
 | `Well Plate Dispenser` | `well_plate_dispenser_server.py` | `measure(sample: str) -> str` — **fails ~50% of the time** (see Fault injection) |
 | `Opentrons Flex` | `opentrons_flex_server.py` | `measure(sample: str) -> str` |
-| `IssacRobot` | remote HTTP MCP at `http://130.20.213.213:9001/mcp` | see [IssacRobot](#issacrobot-remote-mcp-service) |
+| `IssacRobot` | remote HTTP MCP at `http://130.20.213.213:9000/mcp` | see [IssacRobot](#issacrobot-remote-mcp-service) |
 
 Each server is a small [MCP Python SDK v2](https://github.com/modelcontextprotocol/python-sdk)
 `MCPServer` spoken to over **stdio**; the Temporal Worker starts each as a subprocess and
@@ -68,7 +68,7 @@ Expected output of step 4 (steps appear in `RobotA, Well Plate Dispenser, RobotA
 A fourth MCP client, **`IssacRobot`**, is registered in `run_worker.py`:
 
 ```python
-"IssacRobot": lambda: MCPClient("http://130.20.213.213:9001/mcp"),
+"IssacRobot": lambda: MCPClient("http://130.20.213.213:9000/mcp"),
 ```
 
 - **Naming:** registered key is **`IssacRobot`** (exact, case-sensitive). Separate from the
@@ -80,7 +80,17 @@ A fourth MCP client, **`IssacRobot`**, is registered in `run_worker.py`:
   `MCPPlugin` key. Not a local stdio subprocess; no `StdioServerParameters`. Server reports
   itself as **"ARCADIA Robotics Agent API" v2.0.0, "RESTful API with MCP support",
   `mcp_endpoint="/mcp"`**.
-- **Transport:** Streamable HTTP at `http://130.20.213.213:9001/mcp` (bare URL selects
+- **Remote server config (as provided):** `mcpServers` entry `"arcadia-robotics-api":
+  { "url": "http://130.20.213.213:9000/mcp", "transport": "http" }`. So `IssacRobot`'s MCP
+  endpoint is **`http://130.20.213.213:9000/mcp`, Streamable HTTP** (transport `http`; `mode='auto'`
+  on `MCPClient`). The **remote MCP server name `arcadia-robotics-api`** does not need to equal my
+  temporalio-mcp key `IssacRobot`. **NOTE: the port is `9000`** (not `9001`; `mcpServers` above is
+  authoritative). On `:9000`, `GET /health`→`{"status":"healthy","version":"2.0.0",
+  "aws_credentials_configured":true,"dry_run_mode":false,"worker_status":"running",...}`,
+  `GET /api/v1/tasks` (`list_tasks`) works, `GET /` returns ARCADIA Robotics; **AWS credentials are
+  configured and it is NOT in dry-run mode**; `GET /openapi.json` served HTML on `:9000`. In my env
+  `POST /mcp` still reset; verify on your network. `GET /mcp`→`400`.
+- **Transport:** Streamable HTTP at `http://130.20.213.213:9000/mcp` (bare URL selects
   Streamable HTTP). The same app also serves REST (`POST /api/v1/tasks/start`, etc.) and
   `GET /openapi.json`, but the requirement is the MCP endpoint. Resolve any credentials inside
   this Worker-side factory, never in Workflow code/Event History; connections open lazily.
