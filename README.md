@@ -72,20 +72,48 @@ A fourth MCP client, **`IssacRobot`**, is registered in `run_worker.py`:
 ```
 
 - **Name (exact, case-sensitive):** `IssacRobot`. Use it from a Workflow with
-  `TemporalMCPClient("IssacRobot")` (e.g. `_mcp("IssacRobot", ...)`) and `call_tool(...)`. The
-  name must match this `MCPPlugin` key. Not a local stdio subprocess; no `StdioServerParameters`.
-- **Transport:** Streamable HTTP at `http://130.20.213.213:9001/mcp` (per temporalio-mcp, a bare
-  URL string selects Streamable HTTP). Server must speak MCP. Factories take no args here;
-  resolve any credentials inside the Worker-side factory — never in Workflow code/Event History.
-  (Optional `factory_argument` is for per-tenant config, recorded in history.)
-- **API reference:** <https://gitlab.pnnl.gov/foundational-autonomy-investment/thrust-3-robotics/arcadia-robotics/arcadia_robotics_agent/-/blob/main/arcadia_robotics_api.py?ref_type=heads#L413>.
+  `TemporalMCPClient("IssacRobot")` (e.g. `_mcp("IssacRobot", ...)`). The name must match this
+  `MCPPlugin` key. Not a local stdio subprocess; no `StdioServerParameters`. Server reports
+  itself as **"ARCADIA Robotics Agent API" v2.0.0, "RESTful API with MCP support",
+  `mcp_endpoint="/mcp"`**.
+- **Transport:** Streamable HTTP at `http://130.20.213.213:9001/mcp` (bare URL selects
+  Streamable HTTP). The same app also serves REST (`POST /api/v1/tasks/start`, etc.) and
+  `GET /openapi.json`, but the requirement is the MCP endpoint. Resolve any credentials inside
+  this Worker-side factory, never in Workflow code/Event History; connections open lazily.
+- **API (`start_task`):** `@app.post("/api/v1/tasks/start", operation_id="start_task",
+  response_model=StartTaskResponse, status_code=200)`. FastAPI-style MCP exposes it as MCP tool
+  **`start_task`** (operation id). Call `await issac_robot.call_tool("start_task", {...})`.
+  - `StartTaskRequest`: **`prompt: str` (required, min length 1)** — natural-language robotics
+    task, e.g. `"Transfer the gray cube to the centrifuge"`; optional `model_id: str|null`
+    (AWS Bedrock model id), `temperature: float|null` (0.0-1.0, default 0.0), `verbose: bool`
+    (default false), `skill_stats_mode: bool` (default false), `category: str|null`,
+    `log_tag: str|null`.
+  - `StartTaskResponse`: `task_id: str` (UUID), `status: "queued"`, `message: str`,
+    `queue_position: int|null`. **`start_task` returns immediately; the robot task runs
+    asynchronously.** To wait for completion, poll `GET /api/v1/tasks/{task_id}/status`
+    (`operation_id="get_task_status"`, `task_id` path param; status `queued`/`in_progress`/
+    `complete`/`failed`, `result`, `progress`, timestamps) — or the corresponding MCP tool —
+    and/or `list_tasks`, `health_check`. Also raises if AWS credentials aren't configured
+    (unless dry-run).
 - **Workflow order is unchanged.** `RoboticLabWorkflow` still calls
   `RobotA -> Instrument1 -> RobotA -> Instrument2`. Registering `IssacRobot` does not add a
-  workflow step; add one explicitly (remember the **5x retry** then applies — see Retries).
-- **Safety:** tools here can drive a physical robot. temporalio-mcp retries *retryable* failures
-  and my `_call_tool` retries any failure up to 5 times, so **tools with side effects must be
-  idempotent**; consider `RetryPolicy(maximum_attempts=1)` and workflow-level gating for motion
-  commands. An `is_error=True` result isn't auto-retried natively but IS retried by `_call_tool`.
+  workflow step. Example:
+  ```python
+  issac = TemporalMCPClient("IssacRobot")  # or _mcp("IssacRobot", start_to_close_timeout=...)
+  await issac.call_tool("start_task", {"prompt": "Transfer the gray cube to the centrifuge"})
+  ```
+  `issac.call_tool(...)` directly has **no** retry; wrap with `_call_tool(issac, "start_task",
+  {...})` to get the **5x retry** — see safety below.
+- **Safety / retry tension:** `start_task` has **side effects on a physical robot** and is
+  **not known to be idempotent**, yet temporalio-mcp retries retryable failures and my
+  `_call_tool` retries **any** failure up to 5 times. Retrying `start_task` can **queue
+  duplicate robot tasks**. Confirm idempotency, or use `RetryPolicy(maximum_attempts=1)` /
+  don't route `start_task` through `_call_tool`, and gate motion. temporalio-mcp requires
+  **idempotent** side-effecting tools. Because `start_task` is async (returns `queued`), a
+  transport timeout can still mean the task was queued server-side.
+- **Connectivity note:** REST `GET /openapi.json`, `GET /`, `GET /health` respond, but in my
+  environment `POST /mcp` (MCP `initialize`) was **connection-reset** while REST worked; verify
+  `list_tools()` returns `start_task` from your worker's network/auth before relying on it.
 
 ## RobotA: takes a `prompt`, random 1-2 minute execution
 
