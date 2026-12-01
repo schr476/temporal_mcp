@@ -13,7 +13,7 @@ from temporalio.mcp import TemporalMCPClient
 ROBOT_A = "RobotA"
 INSTRUMENT1 = "Instrument1"
 INSTRUMENT2 = "Instrument2"
-ISSAC_SIM_ROBOT = "IssacSimRobot"
+ISSAC_ROBOT = "IssacRobot"
 
 # If ANY MCP server fails, retry at least 5 times before failing the Workflow.
 MAX_RETRIES = 5
@@ -94,13 +94,13 @@ async def _call_tool(mcp: TemporalMCPClient, tool: str, arguments: dict[str, Any
     )
 
 
-# Natural-language prompt sent to IssacSimRobot.start_task.
-ISSAC_SIM_ROBOT_PROMPT = "Move sample to Instrument1"
+# Natural-language prompt sent to IssacRobot.start_task.
+ISSAC_ROBOT_PROMPT = "Move sample to Instrument1"
 
 
 @workflow.defn
-class IssacSimRobotWorkflow:
-    """Make a new robotics task on the remote `IssacSimRobot` MCP service.
+class IssacRobotWorkflow:
+    """Make a new robotics task on the remote `IssacRobot` MCP service.
 
     Calls `start_task(prompt="Move sample to Instrument1")`. `start_task` returns
     immediately with `status='queued'` + a `task_id`; the robot task runs
@@ -109,12 +109,12 @@ class IssacSimRobotWorkflow:
 
     @workflow.run
     async def run(self) -> str:
-        issac_sim_robot = _mcp(ISSAC_SIM_ROBOT)
+        issac_sim_robot = _mcp(ISSAC_ROBOT)
         # NOTE: `start_task` has side effects on a physical robot and is not known
         # to be idempotent; `_call_tool` retries any failure up to MAX_RETRIES
         # times, which can queue duplicate tasks. See README safety notes.
         return await _call_tool(
             issac_sim_robot,
             "start_task",
-            {"prompt": ISSAC_SIM_ROBOT_PROMPT},
+            {"prompt": ISSAC_ROBOT_PROMPT},
         )

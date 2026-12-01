@@ -13,7 +13,7 @@ from temporalio.client import Client
 from temporalio.mcp import MCPPlugin
 from temporalio.worker import Worker
 
-from workflows import IssacSimRobotWorkflow, RoboticLabWorkflow
+from workflows import IssacRobotWorkflow, RoboticLabWorkflow
 
 TASK_QUEUE = "mcp-robotic-lab"
 
@@ -34,8 +34,6 @@ async def main() -> None:
             "Instrument2": lambda: MCPClient(stdio_client(stdio_server("instrument2_server.py"))),
             # Remote MCP service over Streamable HTTP (not a local stdio subprocess).
             # API reference: https://gitlab.pnnl.gov/foundational-autonomy-investment/thrust-3-robotics/arcadia-robotics/arcadia_robotics_agent/-/blob/main/arcadia_robotics_api.py?ref_type=heads#L413
-            "IssacSimRobot": lambda: MCPClient("http://130.20.213.213:9001/mcp"),
-            # Back-compat alias (previous name), same server:
             "IssacRobot": lambda: MCPClient("http://130.20.213.213:9001/mcp"),
         },
     )
@@ -45,7 +43,7 @@ async def main() -> None:
     async with Worker(
         client,
         task_queue=TASK_QUEUE,
-        workflows=[RoboticLabWorkflow, IssacSimRobotWorkflow],
+        workflows=[RoboticLabWorkflow, IssacRobotWorkflow],
         plugins=[plugin],
     ):
         print(f"Worker listening on task queue {TASK_QUEUE!r}...")
