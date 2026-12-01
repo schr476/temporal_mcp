@@ -34,7 +34,7 @@ async def main() -> None:
             "Opentrons Flex": lambda: MCPClient(stdio_client(stdio_server("opentrons_flex_server.py"))),
             # Remote MCP service over Streamable HTTP (not a local stdio subprocess).
             # API reference: https://gitlab.pnnl.gov/foundational-autonomy-investment/thrust-3-robotics/arcadia-robotics/arcadia_robotics_agent/-/blob/main/arcadia_robotics_api.py?ref_type=heads#L413
-            "IssacRobot": lambda: MCPClient("http://130.20.213.213:9000/mcp"),
+            "IssacRobot": lambda: MCPClient("http://130.20.213.213:9001/mcp"),
         },
     )
 
