@@ -13,7 +13,7 @@ from temporalio.client import Client
 from temporalio.mcp import MCPPlugin
 from temporalio.worker import Worker
 
-from workflows import IssacRobotListTasksWorkflow, IssacRobotListToolsWorkflow, IssacRobotWorkflow, RoboticLabWorkflow
+from workflows import IssacRobotWorkflow, RoboticLabWorkflow
 
 TASK_QUEUE = "mcp-robotic-lab"
 
@@ -43,7 +43,7 @@ async def main() -> None:
     async with Worker(
         client,
         task_queue=TASK_QUEUE,
-        workflows=[RoboticLabWorkflow, IssacRobotWorkflow, IssacRobotListTasksWorkflow, IssacRobotListToolsWorkflow],
+        workflows=[RoboticLabWorkflow, IssacRobotWorkflow],
         plugins=[plugin],
     ):
         print(f"Worker listening on task queue {TASK_QUEUE!r}...")
