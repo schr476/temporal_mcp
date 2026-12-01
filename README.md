@@ -162,8 +162,8 @@ the **`IssacRobot`** service with a natural-language prompt:
 class IssacRobotWorkflow:
     @workflow.run
     async def run(self) -> str:
-        issac_sim_robot = _mcp(ISSAC_ROBOT)
-        return await _call_tool(issac_sim_robot, "start_task", {"prompt": ISSAC_ROBOT_PROMPT})
+        issac_robot = _mcp(ISSAC_ROBOT)
+        return await _call_tool(issac_robot, "start_task", {"prompt": ISSAC_ROBOT_PROMPT})
 ```
 
 - **Service:** `IssacRobot`; **tool:** `start_task`; **args:** `prompt` (required) — here

@@ -109,12 +109,12 @@ class IssacRobotWorkflow:
 
     @workflow.run
     async def run(self) -> str:
-        issac_sim_robot = _mcp(ISSAC_ROBOT)
+        issac_robot = _mcp(ISSAC_ROBOT)
         # NOTE: `start_task` has side effects on a physical robot and is not known
         # to be idempotent; `_call_tool` retries any failure up to MAX_RETRIES
         # times, which can queue duplicate tasks. See README safety notes.
         return await _call_tool(
-            issac_sim_robot,
+            issac_robot,
             "start_task",
             {"prompt": ISSAC_ROBOT_PROMPT},
         )
