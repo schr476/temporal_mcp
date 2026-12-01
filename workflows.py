@@ -121,45 +121,49 @@ class IssacRobotWorkflow:
 
 
 def _format_error(exc: BaseException) -> str:
-    """Render an exception including `ActivityError.cause`, error type, and retry state.
+    """Render an exception tree, unwrapping temporalio + `ExceptionGroup` layers.
 
-    `mcp.call_tool` raises `ActivityError`, whose `str()` is just "Activity task failed";
-    the real reason (e.g. `MCPProtocolError`, transport error, `ApplicationError` from the
-    MCP server, `TimeoutError`, cancellation) is on `exc.cause`.
+    `mcp.call_tool` raises `ActivityError` (str()=="Activity task failed"); the real
+    reason is `exc.cause`, which temporalio may itself be an `ApplicationError`
+    wrapping an anyio `ExceptionGroup` (`.exceptions`) holding the real transport
+    error (e.g. `httpcore2.ReadError`/`httpx`/`MCPProtocolError`). `ActivityError`
+    has `activity_type`/`retry_state`; `ApplicationError` has `type`/`non_retryable`/
+    `details`.
     """
-    parts = [f"{type(exc).__name__}: {exc}"]
+    parts: list[str] = []
+    _walk_exception(exc, parts, seen=0)
+    return " | ".join(parts)
+
+
+def _walk_exception(exc: BaseException, parts: list[str], *, seen: int) -> None:
+    if seen > 16 or exc is None:
+        return
+    parts.append(f"{type(exc).__module__}.{type(exc).__name__}: {exc}")
     activity_type = getattr(exc, "activity_type", None)
     if activity_type:
         parts.append(f"activity={activity_type}")
     retry_state = getattr(exc, "retry_state", None)
     if retry_state is not None:
         parts.append(f"retry_state={getattr(retry_state, 'name', retry_state)}")
+    err_type = getattr(exc, "type", None)
+    if err_type:
+        parts.append(f"error_type={err_type}")
+    non_retryable = getattr(exc, "non_retryable", None)
+    if non_retryable is not None:
+        parts.append(f"non_retryable={non_retryable}")
+
+    children: list[BaseException] = []
     cause = getattr(exc, "cause", None) or getattr(exc, "__cause__", None)
-    seen = 0
-    while cause is not None and seen < 8:
-        parts.append(f"caused by {type(cause).__name__}: {cause}")
-        err_type = getattr(cause, "type", None)
-        if err_type:
-            parts.append(f"error_type={err_type}")
-        non_retryable = getattr(cause, "non_retryable", None)
-        if non_retryable is not None:
-            parts.append(f"non_retryable={non_retryable}")
-        cause = getattr(cause, "cause", None) or getattr(cause, "__cause__", None)
-        seen += 1
-    return " | ".join(parts)
+    if isinstance(cause, BaseException):
+        children.append(cause)
+    # anyio/ExceptionGroup holds the real sub-exception(s):
+    for sub in getattr(exc, "exceptions", None) or ():
+        if isinstance(sub, BaseException):
+            children.append(sub)
+    # temporalio ApplicationError.details may carry nested error info:
+    for detail in getattr(exc, "details", None) or ():
+        if isinstance(detail, BaseException):
+            children.append(detail)
 
-
-@workflow.defn
-class IssacRobotListTasksWorkflow:
-    """Simple workflow: call `list_tasks` on the remote `IssacRobot` MCP service.
-
-    `list_tasks` (`GET /api/v1/tasks`, operation_id="list_tasks"; optional
-    `status_filter`) is READ-ONLY and idempotent, so the standard retry-5
-    `_call_tool` wrapper is safe. Returns `TaskListResponse`
-    (list sorted newest-first + counts by status).
-    """
-
-    @workflow.run
-    async def run(self) -> str:
-        issac_robot = _mcp(ISSAC_ROBOT)
-        return await _call_tool(issac_robot, "list_tasks", {})
+    for child in children:
+        _walk_exception(child, parts, seen=seen + 1)
