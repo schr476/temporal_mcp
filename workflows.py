@@ -147,3 +147,19 @@ def _format_error(exc: BaseException) -> str:
         cause = getattr(cause, "cause", None) or getattr(cause, "__cause__", None)
         seen += 1
     return " | ".join(parts)
+
+
+@workflow.defn
+class IssacRobotListTasksWorkflow:
+    """Simple workflow: call `list_tasks` on the remote `IssacRobot` MCP service.
+
+    `list_tasks` (`GET /api/v1/tasks`, operation_id="list_tasks"; optional
+    `status_filter`) is READ-ONLY and idempotent, so the standard retry-5
+    `_call_tool` wrapper is safe. Returns `TaskListResponse`
+    (list sorted newest-first + counts by status).
+    """
+
+    @workflow.run
+    async def run(self) -> str:
+        issac_robot = _mcp(ISSAC_ROBOT)
+        return await _call_tool(issac_robot, "list_tasks", {})
