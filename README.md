@@ -8,7 +8,7 @@ It defines **three MCP services**:
 
 | Service name | MCP server file | Tool |
 | --- | --- | --- |
-| `RobotA` | `robot_a_server.py` | `move_to(target: str) -> str` |
+| `RobotA` | `robot_a_server.py` | `move_to(prompt: str) -> str` — takes a natural-language `prompt`, **random 1-2 min** to execute |
 | `Instrument1` | `instrument1_server.py` | `measure(sample: str) -> str` — **fails ~50% of the time** (see Fault injection) |
 | `Instrument2` | `instrument2_server.py` | `measure(sample: str) -> str` |
 
@@ -23,9 +23,9 @@ in the MCP server's own persistent storage — a Worker restart creates a fresh 
 
 `workflows.py` defines `RoboticLabWorkflow`, which calls the services **in this exact order**:
 
-1. **`RobotA`** — `move_to(target="Instrument1")`
+1. **`RobotA`** — `move_to(prompt="Move sample <sample> to Instrument1")` *(random 1-2 min)*
 2. **`Instrument1`** — `measure(sample=...)`
-3. **`RobotA`** — `move_to(target="Instrument2")`
+3. **`RobotA`** — `move_to(prompt="Move sample <sample> to Instrument2")` *(random 1-2 min)*
 4. **`Instrument2`** — `measure(sample=...)`
 
 Workflow-side code only constructs `TemporalMCPClient("<name>")` proxies; all MCP
@@ -56,11 +56,29 @@ uv run run_workflow.py
 Expected output of step 4 (steps appear in `RobotA, Instrument1, RobotA, Instrument2` order):
 
 ```
-1. RobotA moved to Instrument1
+1. RobotA executed prompt 'Move sample sample-001 to Instrument1' in 73.2s
 2. Instrument1 measured sample-001
-3. RobotA moved to Instrument2
+3. RobotA executed prompt 'Move sample sample-001 to Instrument2' in 104.7s
 4. Instrument2 measured sample-001
 ```
+
+## RobotA: takes a `prompt`, random 1-2 minute execution
+
+`RobotA.move_to(prompt: str)` accepts a natural-language **`prompt`** (here the workflow sends
+`Move sample <sample> to Instrument1` / `... Instrument2`) and then **takes a random amount of
+time between 1 and 2 minutes to execute** — `await asyncio.sleep(random.uniform(60, 120))`
+(seconds; fresh roll per call, inside the tool/Activity, so Workflow replay is unaffected). The
+workflow calls RobotA twice, so a run takes ~2-4 minutes plus retries.
+
+**Timeout interaction:** temporalio-mcp's default per-operation **Start-To-Close timeout is 1
+minute**, which would kill a 1-2 minute `RobotA` call. `RoboticLabWorkflow` therefore builds the
+`RobotA` client with `activity_config={"start_to_close_timeout": timedelta(minutes=3), ...}` (3
+min > 120 s max; `ROBOT_A_START_TO_CLOSE`). temporalio-mcp still **heartbeats** while the request
+runs (10 s `heartbeat_timeout`, heartbeats at half that interval), so a slow `RobotA` isn't
+mistaken for a lost worker. The `maximum_attempts=1` pin and workflow-level retry (see Retries)
+are unchanged; `Instrument1`/`Instrument2` keep the default 1-minute timeout. If `RobotA` ever
+exceeded its timeout, my workflow-level retry would retry it (and re-sleep a new random
+duration).
 
 ## Fault injection: Instrument1 fails 50% of the time
 

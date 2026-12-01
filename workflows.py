@@ -1,5 +1,6 @@
 """Temporal workflow calling MCP services in order: RobotA -> Instrument1 -> RobotA -> Instrument2."""
 
+from datetime import timedelta
 from typing import Any
 
 from mcp.types import TextContent
@@ -17,9 +18,17 @@ INSTRUMENT2 = "Instrument2"
 MAX_RETRIES = 5
 MAX_ATTEMPTS = MAX_RETRIES + 1  # initial attempt + retries
 
+# temporalio-mcp's default Start-To-Close timeout is 1 minute; RobotA takes a
+# random 1-2 minutes, so RobotA needs a longer timeout than the 120s max.
+ROBOT_A_START_TO_CLOSE = timedelta(minutes=3)
+
 # Pin temporalio-mcp Activity-level retry to a single attempt; retry policy is
 # applied once in `_call_tool` so the two layers don't multiply.
-_ACTIVITY_CONFIG = {"retry_policy": RetryPolicy(maximum_attempts=1)}
+def _activity_config(*, start_to_close_timeout: timedelta | None = None) -> dict[str, Any]:
+    config: dict[str, Any] = {"retry_policy": RetryPolicy(maximum_attempts=1)}
+    if start_to_close_timeout is not None:
+        config["start_to_close_timeout"] = start_to_close_timeout
+    return config
 
 
 @workflow.defn
@@ -29,26 +38,26 @@ class RoboticLabWorkflow:
     @workflow.run
     async def run(self, sample: str) -> list[str]:
         # Workflow-side proxies; MCP clients and transports live on the Worker.
-        robot_a = _mcp(ROBOT_A)
+        robot_a = _mcp(ROBOT_A, start_to_close_timeout=ROBOT_A_START_TO_CLOSE)
         instrument1 = _mcp(INSTRUMENT1)
         instrument2 = _mcp(INSTRUMENT2)
 
         steps: list[str] = []
 
-        # 1. RobotA
-        steps.append(await _call_tool(robot_a, "move_to", {"target": INSTRUMENT1}))
+        # 1. RobotA (takes a `prompt`; random 1-2 min to execute)
+        steps.append(await _call_tool(robot_a, "move_to", {"prompt": f"Move sample {sample} to {INSTRUMENT1}"}))
         # 2. Instrument1
         steps.append(await _call_tool(instrument1, "measure", {"sample": sample}))
-        # 3. RobotA
-        steps.append(await _call_tool(robot_a, "move_to", {"target": INSTRUMENT2}))
+        # 3. RobotA (takes a `prompt`; random 1-2 min to execute)
+        steps.append(await _call_tool(robot_a, "move_to", {"prompt": f"Move sample {sample} to {INSTRUMENT2}"}))
         # 4. Instrument2
         steps.append(await _call_tool(instrument2, "measure", {"sample": sample}))
 
         return steps
 
 
-def _mcp(name: str) -> TemporalMCPClient:
-    return TemporalMCPClient(name, activity_config=_ACTIVITY_CONFIG)
+def _mcp(name: str, *, start_to_close_timeout: timedelta | None = None) -> TemporalMCPClient:
+    return TemporalMCPClient(name, activity_config=_activity_config(start_to_close_timeout=start_to_close_timeout))
 
 
 async def _call_tool(mcp: TemporalMCPClient, tool: str, arguments: dict[str, Any]) -> str:
