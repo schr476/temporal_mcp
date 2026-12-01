@@ -1,4 +1,4 @@
-"""Start a Temporal Worker with MCP services RobotA, Instrument1, and Instrument2.
+"""Start a Temporal Worker with MCP services RobotA, Well Plate Dispenser, and Opentrons Flex.
 
 Each service is a separate stdio MCP server started by this Worker as a subprocess.
 Requires a Temporal Dev Server at localhost:7233 (e.g. `temporal server start-dev`).
@@ -30,8 +30,8 @@ async def main() -> None:
     plugin = MCPPlugin(
         clients={
             "RobotA": lambda: MCPClient(stdio_client(stdio_server("robot_a_server.py"))),
-            "Instrument1": lambda: MCPClient(stdio_client(stdio_server("instrument1_server.py"))),
-            "Instrument2": lambda: MCPClient(stdio_client(stdio_server("instrument2_server.py"))),
+            "Well Plate Dispenser": lambda: MCPClient(stdio_client(stdio_server("well_plate_dispenser_server.py"))),
+            "Opentrons Flex": lambda: MCPClient(stdio_client(stdio_server("opentrons_flex_server.py"))),
             # Remote MCP service over Streamable HTTP (not a local stdio subprocess).
             # API reference: https://gitlab.pnnl.gov/foundational-autonomy-investment/thrust-3-robotics/arcadia-robotics/arcadia_robotics_agent/-/blob/main/arcadia_robotics_api.py?ref_type=heads#L413
             "IssacRobot": lambda: MCPClient("http://130.20.213.213:9001/mcp"),

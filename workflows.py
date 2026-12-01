@@ -1,4 +1,4 @@
-"""Temporal workflow calling MCP services in order: RobotA -> Instrument1 -> RobotA -> Instrument2."""
+"""Temporal workflow calling MCP services in order: RobotA -> Well Plate Dispenser -> RobotA -> Opentrons Flex."""
 
 from datetime import timedelta
 from typing import Any
@@ -11,8 +11,8 @@ from temporalio.mcp import TemporalMCPClient
 
 # MCP service names; must match the keys registered on the Worker via MCPPlugin.
 ROBOT_A = "RobotA"
-INSTRUMENT1 = "Instrument1"
-INSTRUMENT2 = "Instrument2"
+WELL_PLATE_DISPENSER = "Well Plate Dispenser"
+OPENTRONS_FLEX = "Opentrons Flex"
 ISSAC_ROBOT = "IssacRobot"
 
 # If ANY MCP server fails, retry at least 5 times before failing the Workflow.
@@ -34,25 +34,25 @@ def _activity_config(*, start_to_close_timeout: timedelta | None = None) -> dict
 
 @workflow.defn
 class RoboticLabWorkflow:
-    """Drive a sample through RobotA, Instrument1, RobotA, Instrument2."""
+    """Drive a sample through RobotA, Well Plate Dispenser, RobotA, Opentrons Flex."""
 
     @workflow.run
     async def run(self, sample: str) -> list[str]:
         # Workflow-side proxies; MCP clients and transports live on the Worker.
         robot_a = _mcp(ROBOT_A, start_to_close_timeout=ROBOT_A_START_TO_CLOSE)
-        instrument1 = _mcp(INSTRUMENT1)
-        instrument2 = _mcp(INSTRUMENT2)
+        well_plate_dispenser = _mcp(WELL_PLATE_DISPENSER)
+        opentrons_flex = _mcp(OPENTRONS_FLEX)
 
         steps: list[str] = []
 
         # 1. RobotA (takes a `prompt`; random 1-2 min to execute)
-        steps.append(await _call_tool(robot_a, "move_to", {"prompt": f"Move sample {sample} to {INSTRUMENT1}"}))
-        # 2. Instrument1
-        steps.append(await _call_tool(instrument1, "measure", {"sample": sample}))
+        steps.append(await _call_tool(robot_a, "move_to", {"prompt": f"Move sample {sample} to {WELL_PLATE_DISPENSER}"}))
+        # 2. Well Plate Dispenser
+        steps.append(await _call_tool(well_plate_dispenser, "measure", {"sample": sample}))
         # 3. RobotA (takes a `prompt`; random 1-2 min to execute)
-        steps.append(await _call_tool(robot_a, "move_to", {"prompt": f"Move sample {sample} to {INSTRUMENT2}"}))
-        # 4. Instrument2
-        steps.append(await _call_tool(instrument2, "measure", {"sample": sample}))
+        steps.append(await _call_tool(robot_a, "move_to", {"prompt": f"Move sample {sample} to {OPENTRONS_FLEX}"}))
+        # 4. Opentrons Flex
+        steps.append(await _call_tool(opentrons_flex, "measure", {"sample": sample}))
 
         return steps
 

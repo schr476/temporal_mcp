@@ -1,4 +1,4 @@
-# Temporal + MCP example: RobotA, Instrument1, Instrument2
+# Temporal + MCP example: RobotA, Well Plate Dispenser, Opentrons Flex
 
 A minimal example built on Temporal's standalone **Model Context Protocol (MCP)** integration
 (`temporalio-mcp`, `temporalio.mcp`), following
@@ -9,8 +9,8 @@ It defines **three MCP services**:
 | Service name | MCP server file | Tool |
 | --- | --- | --- |
 | `RobotA` | `robot_a_server.py` | `move_to(prompt: str) -> str` — takes a natural-language `prompt`, **random 1-2 min** to execute |
-| `Instrument1` | `instrument1_server.py` | `measure(sample: str) -> str` — **fails ~50% of the time** (see Fault injection) |
-| `Instrument2` | `instrument2_server.py` | `measure(sample: str) -> str` |
+| `Well Plate Dispenser` | `well_plate_dispenser_server.py` | `measure(sample: str) -> str` — **fails ~50% of the time** (see Fault injection) |
+| `Opentrons Flex` | `opentrons_flex_server.py` | `measure(sample: str) -> str` |
 | `IssacRobot` | remote HTTP MCP at `http://130.20.213.213:9001/mcp` | see [IssacRobot](#issacrobot-remote-mcp-service) |
 
 Each server is a small [MCP Python SDK v2](https://github.com/modelcontextprotocol/python-sdk)
@@ -24,10 +24,10 @@ in the MCP server's own persistent storage — a Worker restart creates a fresh 
 
 `workflows.py` defines `RoboticLabWorkflow`, which calls the services **in this exact order**:
 
-1. **`RobotA`** — `move_to(prompt="Move sample <sample> to Instrument1")` *(random 1-2 min)*
-2. **`Instrument1`** — `measure(sample=...)`
-3. **`RobotA`** — `move_to(prompt="Move sample <sample> to Instrument2")` *(random 1-2 min)*
-4. **`Instrument2`** — `measure(sample=...)`
+1. **`RobotA`** — `move_to(prompt="Move sample <sample> to Well Plate Dispenser")` *(random 1-2 min)*
+2. **`Well Plate Dispenser`** — `measure(sample=...)`
+3. **`RobotA`** — `move_to(prompt="Move sample <sample> to Opentrons Flex")` *(random 1-2 min)*
+4. **`Opentrons Flex`** — `measure(sample=...)`
 
 Workflow-side code only constructs `TemporalMCPClient("<name>")` proxies; all MCP
 clients, transports, and credentials live on the Worker. A tool result with `is_error=True`
@@ -54,13 +54,13 @@ uv run run_worker.py
 uv run run_workflow.py
 ```
 
-Expected output of step 4 (steps appear in `RobotA, Instrument1, RobotA, Instrument2` order):
+Expected output of step 4 (steps appear in `RobotA, Well Plate Dispenser, RobotA, Opentrons Flex` order):
 
 ```
-1. RobotA executed prompt 'Move sample sample-001 to Instrument1' in 73.2s
-2. Instrument1 measured sample-001
-3. RobotA executed prompt 'Move sample sample-001 to Instrument2' in 104.7s
-4. Instrument2 measured sample-001
+1. RobotA executed prompt 'Move sample sample-001 to Well Plate Dispenser' in 73.2s
+2. Well Plate Dispenser measured sample-001
+3. RobotA executed prompt 'Move sample sample-001 to Opentrons Flex' in 104.7s
+4. Opentrons Flex measured sample-001
 ```
 
 ## IssacRobot: remote MCP service
@@ -100,7 +100,7 @@ A fourth MCP client, **`IssacRobot`**, is registered in `run_worker.py`:
     and/or `list_tasks`, `health_check`. Also raises if AWS credentials aren't configured
     (unless dry-run).
 - **Workflow order is unchanged.** `RoboticLabWorkflow` still calls
-  `RobotA -> Instrument1 -> RobotA -> Instrument2`. Registering `IssacRobot` does not add a
+  `RobotA -> Well Plate Dispenser -> RobotA -> Opentrons Flex`. Registering `IssacRobot` does not add a
   workflow step. Example:
   ```python
   issac = TemporalMCPClient("IssacRobot")  # or _mcp("IssacRobot", start_to_close_timeout=...)
@@ -122,7 +122,7 @@ A fourth MCP client, **`IssacRobot`**, is registered in `run_worker.py`:
 ## RobotA: takes a `prompt`, random 1-2 minute execution
 
 `RobotA.move_to(prompt: str)` accepts a natural-language **`prompt`** (here the workflow sends
-`Move sample <sample> to Instrument1` / `... Instrument2`) and then **takes a random amount of
+`Move sample <sample> to Well Plate Dispenser` / `... Opentrons Flex`) and then **takes a random amount of
 time between 1 and 2 minutes to execute** — `await asyncio.sleep(random.uniform(60, 120))`
 (seconds; fresh roll per call, inside the tool/Activity, so Workflow replay is unaffected). The
 workflow calls RobotA twice, so a run takes ~2-4 minutes plus retries.
@@ -133,23 +133,23 @@ minute**, which would kill a 1-2 minute `RobotA` call. `RoboticLabWorkflow` ther
 min > 120 s max; `ROBOT_A_START_TO_CLOSE`). temporalio-mcp still **heartbeats** while the request
 runs (10 s `heartbeat_timeout`, heartbeats at half that interval), so a slow `RobotA` isn't
 mistaken for a lost worker. The `maximum_attempts=1` pin and workflow-level retry (see Retries)
-are unchanged; `Instrument1`/`Instrument2` keep the default 1-minute timeout. If `RobotA` ever
+are unchanged; `Well Plate Dispenser`/`Opentrons Flex` keep the default 1-minute timeout. If `RobotA` ever
 exceeded its timeout, my workflow-level retry would retry it (and re-sleep a new random
 duration).
 
-## Fault injection: Instrument1 fails 50% of the time
+## Fault injection: Well Plate Dispenser fails 50% of the time
 
-`Instrument1.measure` is randomly unreliable. On ~50% of calls (`random.random() < FAILURE_RATE`,
-`FAILURE_RATE = 0.5`, fresh roll per call) it raises `ToolError("Instrument1 simulated failure
+`Well Plate Dispenser.measure` is randomly unreliable. On ~50% of calls (`random.random() < FAILURE_RATE`,
+`FAILURE_RATE = 0.5`, fresh roll per call) it raises `ToolError("Well Plate Dispenser simulated failure
 (50% random fault)")`. Per MCP SDK v2 semantics this returns a tool result with `is_error=True`
 (not a JSON-RPC protocol error); per temporalio-mcp, such a result **completes the Activity
 successfully and is not retried** at the Activity level. `RoboticLabWorkflow` inspects `result.is_error`, **treats it as a failure, and retries** (see
 Retries below), so the ~50% per-call fault is hidden from the caller on runs where a retry
-succeeds; Instrument1 is still randomly failing ~50% of individual `call-tool` invocations in
+succeeds; Well Plate Dispenser is still randomly failing ~50% of individual `call-tool` invocations in
 Event History. A run only fails if *all* attempts for a step fail.
 
-Change `FAILURE_RATE` in `instrument1_server.py` to tune, or drop the `random` check to make
-Instrument1 reliable again.
+Change `FAILURE_RATE` in `well_plate_dispenser_server.py` to tune, or drop the `random` check to make
+Well Plate Dispenser reliable again.
 
 ## New workflow: `IssacRobotWorkflow`
 
@@ -183,11 +183,11 @@ class IssacRobotWorkflow:
 
 ## Retries: any MCP server failure is retried at least 5 times
 
-If **any** MCP service fails — `RobotA`, `Instrument1`, or `Instrument2`, on **any** step —
+If **any** MCP service fails — `RobotA`, `Well Plate Dispenser`, or `Opentrons Flex`, on **any** step —
 `_call_tool` in `workflows.py` retries, **at least 5 times** (`MAX_RETRIES = 5`,
 `MAX_ATTEMPTS = MAX_RETRIES + 1 = 6` total attempts per call). Retryable failure kinds:
 
-- **`is_error=True` tool results** (e.g. `Instrument1`'s 50% `ToolError`, or any server error
+- **`is_error=True` tool results** (e.g. `Well Plate Dispenser`'s 50% `ToolError`, or any server error
   reported in-band). Per temporalio-mcp these *complete* the Activity successfully and are **not**
   retried by Temporal's policy, so the workflow retries them explicitly. **Not** retried by
   default otherwise; see `temporalio-mcp` docs.
@@ -212,14 +212,14 @@ this minimal example; add `await workflow.sleep(...)` or a native `RetryPolicy` 
 
 Open the workflow in the Web UI at <http://localhost:8233> to see the
 Open the workflow in the Web UI at <http://localhost:8233> to see the
-`temporalio.mcp.RobotA.call-tool`, `temporalio.mcp.Instrument1.call-tool`, and
-`temporalio.mcp.Instrument2.call-tool` Activities in its Event History.
+`temporalio.mcp.RobotA.call-tool`, `temporalio.mcp.Well Plate Dispenser.call-tool`, and
+`temporalio.mcp.Opentrons Flex.call-tool` Activities in its Event History.
 
 ## Files
 
-- `robot_a_server.py`, `instrument1_server.py`, `instrument2_server.py` — the three MCP services.
-- `workflows.py` — `RoboticLabWorkflow`: `RobotA → Instrument1 → RobotA → Instrument2`.
-- `run_worker.py` — Temporal Worker + `MCPPlugin` registering `RobotA`, `Instrument1`, `Instrument2`
+- `robot_a_server.py`, `well_plate_dispenser_server.py`, `opentrons_flex_server.py` — the three MCP services.
+- `workflows.py` — `RoboticLabWorkflow`: `RobotA → Well Plate Dispenser → RobotA → Opentrons Flex`.
+- `run_worker.py` — Temporal Worker + `MCPPlugin` registering `RobotA`, `Well Plate Dispenser`, `Opentrons Flex`
   (stdio transports; `connection_idle_timeout`, `activity_config`, etc. can be configured here).
 - `run_workflow.py` — client that starts `RoboticLabWorkflow` on task queue `mcp-robotic-lab`.
 
