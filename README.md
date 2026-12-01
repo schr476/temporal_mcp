@@ -11,7 +11,7 @@ It defines **three MCP services**:
 | `RobotA` | `robot_a_server.py` | `move_to(prompt: str) -> str` — takes a natural-language `prompt`, **random 1-2 min** to execute |
 | `Instrument1` | `instrument1_server.py` | `measure(sample: str) -> str` — **fails ~50% of the time** (see Fault injection) |
 | `Instrument2` | `instrument2_server.py` | `measure(sample: str) -> str` |
-| `IssacRobot` | remote HTTP MCP at `http://130.20.213.213:9001/mcp` | see [IssacRobot](#issacrobot-remote-mcp-service) |
+| `IssacSimRobot` | remote HTTP MCP at `http://130.20.213.213:9001/mcp` | see [IssacSimRobot](#issacsimrobot-remote-mcp-service) |
 
 Each server is a small [MCP Python SDK v2](https://github.com/modelcontextprotocol/python-sdk)
 `MCPServer` spoken to over **stdio**; the Temporal Worker starts each as a subprocess and
@@ -63,16 +63,20 @@ Expected output of step 4 (steps appear in `RobotA, Instrument1, RobotA, Instrum
 4. Instrument2 measured sample-001
 ```
 
-## IssacRobot: remote MCP service
+## IssacSimRobot: remote MCP service
 
-A fourth MCP client, **`IssacRobot`**, is registered in `run_worker.py`:
+A fourth MCP client, **`IssacSimRobot`**, is registered in `run_worker.py`:
 
 ```python
-"IssacRobot": lambda: MCPClient("http://130.20.213.213:9001/mcp"),
+"IssacSimRobot": lambda: MCPClient("http://130.20.213.213:9001/mcp"),
 ```
 
-- **Name (exact, case-sensitive):** `IssacRobot`. Use it from a Workflow with
-  `TemporalMCPClient("IssacRobot")` (e.g. `_mcp("IssacRobot", ...)`). The name must match this
+- **Naming:** registered key is **`IssacSimRobot`** (exact, case-sensitive; 'Sim' added per
+  latest instruction). The previous name `IssacRobot` is kept as a back-compat alias to the same
+  URL. (Separate from the local `RobotA` stdio service.) The remote server's own name is
+  irrelevant to temporalio-mcp; what matters is that `TemporalMCPClient` and `MCPPlugin` keys match.
+- **Use it from a Workflow with
+  `TemporalMCPClient("IssacSimRobot")` (e.g. `_mcp("IssacSimRobot", ...)`). The name must match this
   `MCPPlugin` key. Not a local stdio subprocess; no `StdioServerParameters`. Server reports
   itself as **"ARCADIA Robotics Agent API" v2.0.0, "RESTful API with MCP support",
   `mcp_endpoint="/mcp"`**.
@@ -96,10 +100,10 @@ A fourth MCP client, **`IssacRobot`**, is registered in `run_worker.py`:
     and/or `list_tasks`, `health_check`. Also raises if AWS credentials aren't configured
     (unless dry-run).
 - **Workflow order is unchanged.** `RoboticLabWorkflow` still calls
-  `RobotA -> Instrument1 -> RobotA -> Instrument2`. Registering `IssacRobot` does not add a
+  `RobotA -> Instrument1 -> RobotA -> Instrument2`. Registering `IssacSimRobot` does not add a
   workflow step. Example:
   ```python
-  issac = TemporalMCPClient("IssacRobot")  # or _mcp("IssacRobot", start_to_close_timeout=...)
+  issac = TemporalMCPClient("IssacSimRobot")  # or _mcp("IssacSimRobot", start_to_close_timeout=...)
   await issac.call_tool("start_task", {"prompt": "Transfer the gray cube to the centrifuge"})
   ```
   `issac.call_tool(...)` directly has **no** retry; wrap with `_call_tool(issac, "start_task",
@@ -146,6 +150,36 @@ Event History. A run only fails if *all* attempts for a step fail.
 
 Change `FAILURE_RATE` in `instrument1_server.py` to tune, or drop the `random` check to make
 Instrument1 reliable again.
+
+## New workflow: `IssacSimRobotWorkflow`
+
+`workflows.py` also defines **`IssacSimRobotWorkflow`** (`workflows.IssacSimRobotWorkflow`), a
+separate workflow (the `RoboticLabWorkflow` order is untouched) that makes a robotics task on
+the **`IssacSimRobot`** service with a natural-language prompt:
+
+```python
+@workflow.defn
+class IssacSimRobotWorkflow:
+    @workflow.run
+    async def run(self) -> str:
+        issac_sim_robot = _mcp(ISSAC_SIM_ROBOT)
+        return await _call_tool(issac_sim_robot, "start_task", {"prompt": ISSAC_SIM_ROBOT_PROMPT})
+```
+
+- **Service:** `IssacSimRobot`; **tool:** `start_task`; **args:** `prompt` (required) — here
+  **`"Move sample to Instrument1"`** (`ISSAC_SIM_ROBOT_PROMPT`). Optional `model_id`,
+  `temperature`, `verbose`, `skill_stats_mode`, `category`, `log_tag` can be added.
+- It schedules `temporalio.mcp.IssacSimRobot.call-tool` and returns the `StartTaskResponse`
+  text (`task_id`, `status: "queued"`, `message`, `queue_position`). **Async:** `start_task`
+  returns immediately; poll `get_task_status` for `complete`/`failed` if you need to wait
+  (not done here; see IssacSimRobot notes).
+- **Retry-5 applies** via `_call_tool`, but `start_task` is side-effecting and **not known to be
+  idempotent** → risk of duplicate robot tasks on retry; see safety notes. Not wired into
+  `RoboticLabWorkflow`.
+- Run worker, then: `uv run run_issacsimrobot_workflow.py`. The client starts
+  `IssacSimRobotWorkflow` (id `issacsimrobot-move-sample-workflow`, task queue `mcp-robotic-lab`).
+- `IssacSimRobotWorkflow` is registered in `run_worker.py` alongside `RoboticLabWorkflow`.
+- `run_issacsimrobot_workflow.py` — client for this workflow.
 
 ## Retries: any MCP server failure is retried at least 5 times
 
