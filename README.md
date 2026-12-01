@@ -11,6 +11,7 @@ It defines **three MCP services**:
 | `RobotA` | `robot_a_server.py` | `move_to(prompt: str) -> str` — takes a natural-language `prompt`, **random 1-2 min** to execute |
 | `Instrument1` | `instrument1_server.py` | `measure(sample: str) -> str` — **fails ~50% of the time** (see Fault injection) |
 | `Instrument2` | `instrument2_server.py` | `measure(sample: str) -> str` |
+| `IssacRobot` | remote HTTP MCP at `http://130.20.213.213:9001/mcp` | see [IssacRobot](#issacrobot-remote-mcp-service) |
 
 Each server is a small [MCP Python SDK v2](https://github.com/modelcontextprotocol/python-sdk)
 `MCPServer` spoken to over **stdio**; the Temporal Worker starts each as a subprocess and
@@ -61,6 +62,30 @@ Expected output of step 4 (steps appear in `RobotA, Instrument1, RobotA, Instrum
 3. RobotA executed prompt 'Move sample sample-001 to Instrument2' in 104.7s
 4. Instrument2 measured sample-001
 ```
+
+## IssacRobot: remote MCP service
+
+A fourth MCP client, **`IssacRobot`**, is registered in `run_worker.py`:
+
+```python
+"IssacRobot": lambda: MCPClient("http://130.20.213.213:9001/mcp"),
+```
+
+- **Name (exact, case-sensitive):** `IssacRobot`. Use it from a Workflow with
+  `TemporalMCPClient("IssacRobot")` (e.g. `_mcp("IssacRobot", ...)`) and `call_tool(...)`. The
+  name must match this `MCPPlugin` key. Not a local stdio subprocess; no `StdioServerParameters`.
+- **Transport:** Streamable HTTP at `http://130.20.213.213:9001/mcp` (per temporalio-mcp, a bare
+  URL string selects Streamable HTTP). Server must speak MCP. Factories take no args here;
+  resolve any credentials inside the Worker-side factory — never in Workflow code/Event History.
+  (Optional `factory_argument` is for per-tenant config, recorded in history.)
+- **API reference:** <https://gitlab.pnnl.gov/foundational-autonomy-investment/thrust-3-robotics/arcadia-robotics/arcadia_robotics_agent/-/blob/main/arcadia_robotics_api.py?ref_type=heads#L413>.
+- **Workflow order is unchanged.** `RoboticLabWorkflow` still calls
+  `RobotA -> Instrument1 -> RobotA -> Instrument2`. Registering `IssacRobot` does not add a
+  workflow step; add one explicitly (remember the **5x retry** then applies — see Retries).
+- **Safety:** tools here can drive a physical robot. temporalio-mcp retries *retryable* failures
+  and my `_call_tool` retries any failure up to 5 times, so **tools with side effects must be
+  idempotent**; consider `RetryPolicy(maximum_attempts=1)` and workflow-level gating for motion
+  commands. An `is_error=True` result isn't auto-retried natively but IS retried by `_call_tool`.
 
 ## RobotA: takes a `prompt`, random 1-2 minute execution
 
